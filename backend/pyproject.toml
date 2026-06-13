@@ -38,7 +38,9 @@ dependencies = [
   "aio-pika>=9.4.0",
   "PyJWT>=2.8.0",
   "cryptography>=41.0.0",
-  "httpx>=0.27.0"
+  "httpx>=0.27.0",
+  "langgraph>=0.2.0",
+  "openai>=1.0.0"
 ]
 
 [project.optional-dependencies]

@@ -268,3 +268,248 @@ def _delete_where(self, ...):
 | File | Change |
 |---|---|
 | `backend/app/rag/vector_store.py` | `_build_store()` extracted, `_reinit()` added, `ChromaNotFoundError` caught in `_delete_where`, `add_documents`, `count`, `source_counts` |
+
+---
+
+## 10) ChromaDB 1.5.9 — `$contains` inside `$or` silently returns 0 results (June 13, 2026)
+
+### Symptom
+- Every query for a non-wildcard user (e.g. `groups=["hr"]`) returned 0 chunks.
+- Audit log showed `permission.denied: true` with reason "User groups did not match any document's allowed_groups".
+- ChromaDB had documents indexed with `allowed_groups="|hr|"`.
+- Direct queries with no filter returned all chunks correctly.
+
+### Root Cause
+
+The ACL filter was built as:
+
+```python
+{"$or": [
+    {"allowed_groups": {"$eq": "*"}},
+    {"allowed_groups": {"$contains": "|hr|"}},
+]}
+```
+
+ChromaDB 1.5.9 has a bug where `$contains` inside `$or` silently returns 0 results instead of raising an error. The filter appears valid but produces an empty result set for every query. The same documents are returned correctly when queried with no filter.
+
+### Fix (`backend/app/rag/pipeline/nodes/retrieval.py`, `backend/app/services/chat_service.py`)
+
+Moved ACL enforcement from ChromaDB filter to **Python-side post-retrieval filtering** — same strategy used across the codebase for other ChromaDB 1.5.9 filter reliability issues.
+
+1. Retrieve `k * 2` candidates with **no ChromaDB where filter** (`where_filter=None`).
+2. Filter in Python using `_user_has_access(doc, user_groups)`:
+
+```python
+def _user_has_access(doc, user_groups: list[str]) -> bool:
+    if "*" in user_groups:
+        return True
+    groups_value = doc.metadata.get("allowed_groups", "*")
+    if groups_value == "*":
+        return True
+    for group in user_groups:
+        if f"|{group}|" in groups_value:
+            return True
+    return False
+```
+
+3. The `build_group_filter()` function is kept for **audit log only** — it describes the intended filter for observability but is never passed to ChromaDB.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `backend/app/rag/pipeline/nodes/retrieval.py` | Added `_user_has_access()`, removed ChromaDB where filter, added Python-side ACL post-retrieval |
+| `backend/app/services/chat_service.py` | Added `_user_has_access()`, updated `build_group_filter()` docstring, updated `_query_legacy` to pass `where_filter=None` |
+
+---
+
+## 11) Docker backend running in legacy mode despite `PIPELINE_MODE=langgraph` in `.env` (June 13, 2026)
+
+### Symptom
+- Docker backend answered queries using the legacy linear pipeline (no guardrails, no routing, no judge).
+- `backend/.env` had `PIPELINE_MODE=langgraph`.
+- Pipeline trace in audit JSON was absent (empty list — legacy pipeline does not produce a trace).
+
+### Root Cause
+
+`docker-compose.yml` had:
+
+```yaml
+backend:
+  env_file:
+    - ./backend/.env
+  environment:
+    PIPELINE_MODE: ${PIPELINE_MODE:-legacy}
+```
+
+Docker Compose applies `environment:` **after** `env_file:`, so the inline `environment:` block always wins. The `${PIPELINE_MODE:-legacy}` expression uses the shell/host environment variable `PIPELINE_MODE` with a default of `legacy`. Since no host shell variable was set, it resolved to `legacy` on every container start — completely ignoring the value in `backend/.env`.
+
+### Fix (`docker-compose.yml`)
+
+Hardcoded the value directly in the `environment:` block:
+
+```yaml
+environment:
+  PIPELINE_MODE: langgraph
+```
+
+Also added `PIPELINE_MODE: legacy` to the `rag-worker` service explicitly, since workers only index documents and must not run the LangGraph pipeline.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `docker-compose.yml` | `PIPELINE_MODE: ${PIPELINE_MODE:-legacy}` → `PIPELINE_MODE: langgraph` for backend; added `PIPELINE_MODE: legacy` for worker |
+
+---
+
+## 12) Document delete not removing chunks from the correct ChromaDB collection (June 13, 2026)
+
+### Symptom
+- Deleting a document from the frontend UI returned HTTP 200 with `deleted_chunks: 0`.
+- The document file remained visible in MinIO.
+- Chunks remained in ChromaDB (visible in ChromaDB Admin UI).
+- The document record in PostgreSQL was correctly marked as `deleted`.
+
+### Root Cause 1 — Wrong collection targeted
+
+`IngestionService.delete_document()` always called:
+
+```python
+deleted_chunks = self.vector_store.delete_by_document_id(document_id)
+```
+
+`self.vector_store` is the **default** `enterprise_rag_docs` collection — the general store wired up at startup. But documents uploaded to department buckets (e.g. `hr-documents`) are indexed by the worker into department-specific collections (`hr_docs`). The delete was searching in the wrong collection and finding nothing.
+
+**Fix:** Read `record.department` from the PostgreSQL document record and resolve the correct collection:
+
+```python
+department = record.department or "general"
+if department != "general":
+    target_store = ChromaVectorStore(self.settings, collection_name=f"{department}_docs")
+else:
+    target_store = self.vector_store
+
+deleted_chunks = target_store.delete_by_document_id(document_id)
+```
+
+Also passed `bucket=record.minio_bucket` to `object_storage.delete_object()` so the file is removed from the correct MinIO bucket (not the default `rag-documents` bucket).
+
+### Root Cause 2 — ChromaDB `get(where=...)` silently returns 0 results
+
+Even after targeting the correct collection, `delete_by_document_id` returned 0. The `_delete_where` method used:
+
+```python
+response = self._store.get(where={"document_id": document_id}, include=[], limit=500, offset=0)
+```
+
+ChromaDB 1.5.9 has the same class of metadata filter bug in the `get` endpoint as in `query` (see issue #10). `get(where={"document_id": "..."})` silently returns an empty result set even when matching documents exist.
+
+**Fix:** Rewrote `_delete_where` to fetch all chunks in batches (no where filter) and match in Python:
+
+```python
+def _delete_where(self, where: dict[str, str], description: str, batch_size: int = 500) -> int:
+    deleted = 0
+    offset = 0
+    while True:
+        response = self._store.get(include=["metadatas"], limit=batch_size, offset=offset)
+        ids = response.get("ids") or []
+        metadatas = response.get("metadatas") or []
+        if not ids:
+            break
+        matching_ids = [
+            id_ for id_, meta in zip(ids, metadatas)
+            if all((meta or {}).get(k) == v for k, v in where.items())
+        ]
+        if matching_ids:
+            self._store.delete(ids=matching_ids)
+            deleted += len(matching_ids)
+        if len(ids) < batch_size:
+            break
+        offset += batch_size
+    return deleted
+```
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `backend/app/services/ingestion_service.py` | `delete_document()` resolves department → correct ChromaVectorStore; passes correct bucket to `delete_object()` |
+| `backend/app/rag/vector_store.py` | `_delete_where()` rewritten to Python-side metadata filtering (no ChromaDB where filter) |
+
+---
+
+## 13) No UI to browse ChromaDB chunks (June 13, 2026)
+
+### Symptom
+- No built-in UI in ChromaDB to inspect indexed chunks, metadata, or collection contents.
+- Difficult to verify that documents were indexed correctly or debug ACL metadata values.
+
+### Fix
+
+Built a lightweight **Streamlit-based ChromaDB Admin UI** (`chroma-admin/`) added as a Docker Compose service:
+
+- Collection selector (sidebar) with live chunk count
+- Paginated table of all chunks with full metadata columns
+- Text filter to search chunk content
+- Chunk detail view — full text and JSON metadata for any selected row
+
+```yaml
+chroma-admin:
+  build:
+    context: ./chroma-admin
+  environment:
+    CHROMA_HOST: chromadb
+    CHROMA_PORT: "8000"
+  ports:
+    - "3001:3001"
+```
+
+Available at `http://localhost:3001`.
+
+### Files added
+
+| File | Purpose |
+|---|---|
+| `chroma-admin/app.py` | Streamlit app — connects to ChromaDB, renders collection browser |
+| `chroma-admin/Dockerfile` | `python:3.12-slim` + `streamlit chromadb pandas` |
+| `docker-compose.yml` | Added `chroma-admin` service |
+
+---
+
+## 14) Legacy pipeline group routing — all queries searched `enterprise_rag_docs` regardless of user's department (June 13, 2026)
+
+### Symptom
+- A user with `groups=["hr"]` querying in legacy pipeline mode had their query routed to `enterprise_rag_docs` (empty general collection) instead of `hr_docs`.
+- Audit log showed `collection: enterprise_rag_docs` and `chunks_retrieved: 0`.
+
+### Root Cause
+
+`_query_legacy` in `ChatService` always searched `self.vector_store` (the default `enterprise_rag_docs`) with no department awareness.
+
+### Fix (`backend/app/services/chat_service.py`)
+
+Added `_GROUP_TO_COLLECTION` mapping and `_pick_store_for_groups()` method:
+
+```python
+_GROUP_TO_COLLECTION = {
+    "hr": "hr_docs", "finance": "finance_docs", "legal": "legal_docs", ...
+}
+
+def _pick_store_for_groups(self, user_groups):
+    for group in user_groups:
+        collection = _GROUP_TO_COLLECTION.get(group)
+        if collection and collection in self.vector_stores:
+            dept_store = self.vector_stores[collection]
+            if dept_store.count() > 0:
+                return dept_store
+    return self.vector_store  # fallback: enterprise_rag_docs
+```
+
+`_query_legacy` now routes to the first non-empty department collection that matches the user's groups.
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `backend/app/services/chat_service.py` | Added `_GROUP_TO_COLLECTION`, `_pick_store_for_groups()`, updated `_query_legacy` |

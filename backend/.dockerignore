@@ -57,3 +57,9 @@ Dockerfile
 # OS
 .DS_Store
 Thumbs.db
+
+# pip install artifacts (e.g. "=0.3.0" created by malformed install commands)
+=*
+
+# Egg-info build artifacts
+*.egg-info/

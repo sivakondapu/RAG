@@ -1,0 +1,39 @@
+# Root .dockerignore — keeps the build context sent to the Docker daemon small.
+# Each service overrides this with its own context/ .dockerignore.
+
+# Version control
+.git/
+.github/
+
+# Local environment files (mounted or passed via env_file at runtime)
+**/.env
+**/.env.*
+
+# Python caches
+**/__pycache__/
+**/*.py[cod]
+**/*.pyo
+**/.pytest_cache/
+**/.ruff_cache/
+
+# Node / frontend build
+frontend/node_modules/
+frontend/dist/
+
+# ChromaDB local data (mounted as volume at runtime)
+backend/data/
+backend/chroma_db/
+
+# Audit log output (mounted as volume at runtime)
+responses/
+
+# Docs (not needed at runtime)
+docs/
+
+# Editors / OS
+.vscode/
+.idea/
+**/*.swp
+**/*.swo
+.DS_Store
+Thumbs.db

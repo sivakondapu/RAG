@@ -176,9 +176,24 @@ class IngestionService:
             if record is None or record.status == "deleted":
                 raise KeyError(f"Document not found: {document_id}")
 
-            deleted_chunks = self.vector_store.delete_by_document_id(document_id)
+            # Resolve the correct collection — chunks live in {department}_docs,
+            # not the default enterprise_rag_docs store.
+            department = record.department or "general"
+            if department != "general":
+                target_store = ChromaVectorStore(self.settings, collection_name=f"{department}_docs")
+            else:
+                target_store = self.vector_store
+
+            deleted_chunks = target_store.delete_by_document_id(document_id)
+            logger.info(
+                "Deleted %s chunks for document_id=%s from collection=%s",
+                deleted_chunks, document_id, target_store.collection_name,
+            )
             try:
-                self.object_storage.delete_object(object_key=record.object_key)
+                self.object_storage.delete_object(
+                    object_key=record.object_key,
+                    bucket=record.minio_bucket or None,
+                )
             except Exception:
                 logger.exception("Object delete failed for object_key=%s", record.object_key)
 

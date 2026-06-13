@@ -127,6 +127,9 @@ services:
       MINIO_BUCKET: rag-documents
       RABBITMQ_URL: amqp://rag_user:rag_pass@rabbitmq:5672/
       AUDIT_LOG_DIR: /app/responses
+      # Full LangGraph pipeline: pre-guardrail → routing → retrieval → grade → answer → judge.
+      # Requires OPENAI_API_KEY or ANTHROPIC_API_KEY to be set in backend/.env.
+      PIPELINE_MODE: langgraph
     depends_on:
       chromadb:
         condition: service_started
@@ -143,6 +146,12 @@ services:
       - ./responses:/app/responses
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   rag-worker:
     build:
@@ -163,6 +172,8 @@ services:
       MINIO_SECRET_KEY: minioadmin
       MINIO_BUCKET: rag-documents
       RABBITMQ_URL: amqp://rag_user:rag_pass@rabbitmq:5672/
+      # Worker runs in legacy mode — it only indexes documents, never answers queries.
+      PIPELINE_MODE: legacy
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -188,6 +199,19 @@ services:
       - backend
     ports:
       - "5173:80"
+
+  chroma-admin:
+    build:
+      context: ./chroma-admin
+    container_name: rag-chroma-admin
+    restart: unless-stopped
+    environment:
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+    depends_on:
+      - chromadb
+    ports:
+      - "3001:3001"
 
 volumes:
   chroma_data:

@@ -1,9 +1,81 @@
-# Root-level secrets — never commit
+# ── Secrets ──────────────────────────────────────────────────────────────────
 .env
+*.env
+!*.env.example
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
 
-# Audit log files (mounted volume — can be large)
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+venv/
+.venv/
+env/
+.python-version
+*.whl
+pip-log.txt
+
+# ── Node / Frontend ───────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/build/
+frontend/.next/
+*.tsbuildinfo
+# Compiled TypeScript build artifacts (generated from *.ts source files)
+frontend/vite.config.js
+frontend/vite.config.d.ts
+
+# ── Data / Generated ─────────────────────────────────────────────────────────
 responses/
+chroma_db/
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
 
-# OS
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── Docker ───────────────────────────────────────────────────────────────────
+docker-compose.override.yml
+
+# ── OS ───────────────────────────────────────────────────────────────────────
 .DS_Store
+**/.DS_Store
 Thumbs.db
+desktop.ini
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*.orig
+*.bak
+*.tmp
+
+# ── pip install artifacts ─────────────────────────────────────────────────────
+=*
+
+# ── Personal notes ────────────────────────────────────────────────────────────
+topics.md

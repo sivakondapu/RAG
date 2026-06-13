@@ -8,7 +8,19 @@ logger = logging.getLogger(__name__)
 
 
 def build_embeddings(settings: Settings) -> Embeddings:
-    """Build an embedding backend with resilient provider fallback."""
+    """Create the embedding backend used to convert text into vectors.
+
+    Tries providers in priority order and returns the first one that loads
+    successfully.  The same embedding model must be used for both indexing
+    and querying — mixing models breaks similarity search.
+
+    Priority order:
+      1. OpenAI  (text-embedding-3-small by default) — best quality, needs API key
+      2. FastEmbed (BAAI/bge-small-en-v1.5) — fast local model, no API key needed
+      3. sentence-transformers (all-MiniLM-L6-v2) — CPU-only fallback
+
+    Raises RuntimeError if no backend can be loaded at all.
+    """
     if settings.openai_api_key:
         try:
             from langchain_openai import OpenAIEmbeddings
@@ -18,7 +30,7 @@ def build_embeddings(settings: Settings) -> Embeddings:
                 model=settings.openai_embedding_model,
                 api_key=settings.openai_api_key,
             )
-        except Exception as exc:  # pragma: no cover - provider-specific runtime issue
+        except Exception as exc:
             logger.warning("OpenAI embeddings unavailable, falling back to local embeddings: %s", exc)
 
     if settings.use_fastembed_by_default:
@@ -36,10 +48,9 @@ def build_embeddings(settings: Settings) -> Embeddings:
         model_name = "sentence-transformers/all-MiniLM-L6-v2"
         logger.info("Using sentence-transformers fallback embeddings model: %s", model_name)
         return HuggingFaceEmbeddings(model_name=model_name)
-    except Exception as exc:  # pragma: no cover - if no embedding backend can load
+    except Exception as exc:
         msg = (
             "No embedding backend could be initialized. Install fastembed or sentence-transformers, "
             "or provide OPENAI_API_KEY."
         )
         raise RuntimeError(msg) from exc
-
