@@ -1,0 +1,196 @@
+services:
+  chromadb:
+    image: chromadb/chroma:1.5.9
+    container_name: rag-chromadb
+    restart: unless-stopped
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ALLOW_RESET: "TRUE"
+      PERSIST_DIRECTORY: /chroma/chroma
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8001:8000"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: rag-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rag_db
+      POSTGRES_USER: rag_user
+      POSTGRES_PASSWORD: rag_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: rag-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: rag_user
+      RABBITMQ_DEFAULT_PASS: rag_pass
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: rag-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      # Webhook notification target — ARN: arn:minio:sqs::1:webhook
+      MINIO_NOTIFY_WEBHOOK_ENABLE_1: "on"
+      MINIO_NOTIFY_WEBHOOK_ENDPOINT_1: "http://rag-backend:8000/api/v1/sync/minio"
+      MINIO_NOTIFY_WEBHOOK_QUEUE_LIMIT_1: "10000"
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: rag-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: >
+      /bin/sh -c "
+      echo '[minio-init] Waiting for MinIO to be ready...';
+      until /usr/bin/mc alias set local http://minio:9000 minioadmin minioadmin; do
+        echo '[minio-init] MinIO not ready yet, retrying in 2s...'; sleep 2;
+      done;
+      echo '[minio-init] MinIO ready. Creating department buckets...';
+      /usr/bin/mc mb --ignore-existing local/rag-documents && echo '[minio-init] bucket rag-documents: OK' || echo '[minio-init] bucket rag-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/hr-documents && echo '[minio-init] bucket hr-documents: OK' || echo '[minio-init] bucket hr-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/finance-documents && echo '[minio-init] bucket finance-documents: OK' || echo '[minio-init] bucket finance-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/legal-documents && echo '[minio-init] bucket legal-documents: OK' || echo '[minio-init] bucket legal-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/it-documents && echo '[minio-init] bucket it-documents: OK' || echo '[minio-init] bucket it-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/compliance-documents && echo '[minio-init] bucket compliance-documents: OK' || echo '[minio-init] bucket compliance-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/travel-documents && echo '[minio-init] bucket travel-documents: OK' || echo '[minio-init] bucket travel-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/procurement-documents && echo '[minio-init] bucket procurement-documents: OK' || echo '[minio-init] bucket procurement-documents: already exists';
+      /usr/bin/mc mb --ignore-existing local/admin-documents && echo '[minio-init] bucket admin-documents: OK' || echo '[minio-init] bucket admin-documents: already exists';
+      echo '[minio-init] Registering PUT/DELETE webhook events on all buckets...';
+      /usr/bin/mc event add local/rag-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events rag-documents: registered' || echo '[minio-init] events rag-documents: already registered or FAILED';
+      /usr/bin/mc event add local/hr-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events hr-documents: registered' || echo '[minio-init] events hr-documents: already registered or FAILED';
+      /usr/bin/mc event add local/finance-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events finance-documents: registered' || echo '[minio-init] events finance-documents: already registered or FAILED';
+      /usr/bin/mc event add local/legal-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events legal-documents: registered' || echo '[minio-init] events legal-documents: already registered or FAILED';
+      /usr/bin/mc event add local/it-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events it-documents: registered' || echo '[minio-init] events it-documents: already registered or FAILED';
+      /usr/bin/mc event add local/compliance-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events compliance-documents: registered' || echo '[minio-init] events compliance-documents: already registered or FAILED';
+      /usr/bin/mc event add local/travel-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events travel-documents: registered' || echo '[minio-init] events travel-documents: already registered or FAILED';
+      /usr/bin/mc event add local/procurement-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events procurement-documents: registered' || echo '[minio-init] events procurement-documents: already registered or FAILED';
+      /usr/bin/mc event add local/admin-documents arn:minio:sqs::1:webhook --event put,delete && echo '[minio-init] events admin-documents: registered' || echo '[minio-init] events admin-documents: already registered or FAILED';
+      echo '[minio-init] Verifying registered events:';
+      for bucket in rag-documents hr-documents finance-documents legal-documents it-documents compliance-documents travel-documents procurement-documents admin-documents; do
+        echo \"[minio-init] Events on $$bucket:\";
+        /usr/bin/mc event list local/$$bucket;
+      done;
+      echo '[minio-init] Initialization complete.';
+      "
+
+  backend:
+    build:
+      context: ./backend
+    container_name: rag-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      PYTHONUNBUFFERED: "1"
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      CHROMA_SSL: "false"
+      CORS_ORIGINS: http://localhost:5173
+      DATABASE_URL: postgresql+psycopg://rag_user:rag_password@postgres:5432/rag_db
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: rag-documents
+      RABBITMQ_URL: amqp://rag_user:rag_pass@rabbitmq:5672/
+      AUDIT_LOG_DIR: /app/responses
+    depends_on:
+      chromadb:
+        condition: service_started
+      postgres:
+        condition: service_started
+      minio:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./backend/data:/app/data
+      - ./responses:/app/responses
+    ports:
+      - "8000:8000"
+
+  rag-worker:
+    build:
+      context: ./backend
+    container_name: rag-worker
+    restart: unless-stopped
+    command: python -m app.workers.ingestion_worker
+    env_file:
+      - ./backend/.env
+    environment:
+      PYTHONUNBUFFERED: "1"
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      CHROMA_SSL: "false"
+      DATABASE_URL: postgresql+psycopg://rag_user:rag_password@postgres:5432/rag_db
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: rag-documents
+      RABBITMQ_URL: amqp://rag_user:rag_pass@rabbitmq:5672/
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+      postgres:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./backend/data:/app/data
+      - ./responses:/app/responses
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api/v1
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY}
+    container_name: rag-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+
+volumes:
+  chroma_data:
+  postgres_data:
+  minio_data:
+  rabbitmq_data:

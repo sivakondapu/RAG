@@ -1,0 +1,46 @@
+# Dependencies — reinstalled by npm ci during build
+node_modules/
+
+# Build output — generated during Docker build
+dist/
+
+# Secrets — passed as build args in docker-compose, never bake in
+.env
+.env.*
+.env.local
+.env.development
+.env.production
+
+# Logs
+*.log
+logs/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Test output
+coverage/
+playwright-report/
+test-results/
+
+# Git / CI
+.git/
+.github/
+.gitignore
+
+# Docker files
+Dockerfile
+.dockerignore
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docs
+*.md

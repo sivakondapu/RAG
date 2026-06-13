@@ -1,0 +1,9 @@
+# Root-level secrets — never commit
+.env
+
+# Audit log files (mounted volume — can be large)
+responses/
+
+# OS
+.DS_Store
+Thumbs.db
